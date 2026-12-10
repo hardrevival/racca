@@ -4,7 +4,10 @@ package main
 
 import (
 	"fmt"
+	"net"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/pelletier/go-toml/v2"
@@ -18,26 +21,28 @@ const (
 
 // Config holds the settings loaded from the config file.
 type Config struct {
-	Port     int
-	Cache    time.Duration
-	RAPIKey  string
-	Commands []string
+	Port           int
+	Cache          time.Duration
+	RAPIKey        string
+	RestAPIAddress string
+	Commands       []string
 }
 
 // configFile mirrors the TOML document. Pointer fields distinguish a missing
 // setting from a zero value.
 type configFile struct {
-	Port     *int      `toml:"port"`
-	Cache    *int      `toml:"cache"`
-	RAPIKey  *string   `toml:"r_api_key"`
-	Commands *[]string `toml:"commands"`
+	Port           *int      `toml:"port"`
+	Cache          *int      `toml:"cache"`
+	RAPIKey        *string   `toml:"r_api_key"`
+	RestAPIAddress *string   `toml:"restapi_address"`
+	Commands       *[]string `toml:"commands"`
 }
 
 // LoadConfig reads the config file, creating it with defaults if missing.
 func LoadConfig(path string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		cfg := Config{Port: defaultPort, Cache: defaultCache, RAPIKey: "", Commands: []string{}}
+		cfg := Config{Port: defaultPort, Cache: defaultCache, RAPIKey: "", RestAPIAddress: "", Commands: []string{}}
 		if writeErr := writeConfig(path, cfg); writeErr != nil {
 			return cfg, writeErr
 		}
@@ -72,12 +77,71 @@ func LoadConfig(path string) (Config, error) {
 	if file.RAPIKey != nil {
 		rapiKey = *file.RAPIKey
 	}
+	restAPIAddress := ""
+	if file.RestAPIAddress != nil {
+		restAPIAddress = *file.RestAPIAddress
+	}
+	if restAPIAddress != "" {
+		if err := validateRestAPIAddress(restAPIAddress); err != nil {
+			return Config{}, fmt.Errorf("invalid restapi_address in %s: %w", configFileName, err)
+		}
+	}
 	return Config{
-		Port:     *file.Port,
-		Cache:    time.Duration(*file.Cache) * time.Second,
-		RAPIKey:  rapiKey,
-		Commands: *file.Commands,
+		Port:           *file.Port,
+		Cache:          time.Duration(*file.Cache) * time.Second,
+		RAPIKey:        rapiKey,
+		RestAPIAddress: restAPIAddress,
+		Commands:       *file.Commands,
 	}, nil
+}
+
+// validateRestAPIAddress checks that addr is either an ip:port or host:port
+// pair, or a bare domain name or IP address with no port.
+func validateRestAPIAddress(addr string) error {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		// No port given: accept a bare domain name or IP address.
+		host = addr
+		port = ""
+	}
+	if host == "" {
+		return fmt.Errorf("%q has an empty host", addr)
+	}
+	if !isValidHost(host) {
+		return fmt.Errorf("%q has an invalid host", addr)
+	}
+	if port == "" {
+		return nil
+	}
+	p, err := strconv.Atoi(port)
+	if err != nil || p < 1 || p > 65535 {
+		return fmt.Errorf("%q has an invalid port %q (1-65535)", addr, port)
+	}
+	return nil
+}
+
+// isValidHost reports whether host is an IP address or a valid domain name.
+func isValidHost(host string) bool {
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 {
+			return false
+		}
+		for i, r := range label {
+			switch {
+			case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			case r == '-' && i != 0 && i != len(label)-1:
+			default:
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func writeConfig(path string, cfg Config) error {
@@ -86,15 +150,17 @@ func writeConfig(path string, cfg Config) error {
 		cache = defaultCache
 	}
 	file := struct {
-		Port     int      `toml:"port"`
-		Cache    int64    `toml:"cache"`
-		RAPIKey  string   `toml:"r_api_key"`
-		Commands []string `toml:"commands"`
+		Port           int      `toml:"port"`
+		Cache          int64    `toml:"cache"`
+		RAPIKey        string   `toml:"r_api_key"`
+		RestAPIAddress string   `toml:"restapi_address" comment:"Address of the REST API server, either ip:port (e.g. \"192.168.1.10:8080\") or a bare domain (e.g. \"myserver.com\"). Leave empty to disable."`
+		Commands       []string `toml:"commands"`
 	}{
-		Port:     cfg.Port,
-		Cache:    int64(cache / time.Second),
-		RAPIKey:  cfg.RAPIKey,
-		Commands: cfg.Commands,
+		Port:           cfg.Port,
+		Cache:          int64(cache / time.Second),
+		RAPIKey:        cfg.RAPIKey,
+		RestAPIAddress: cfg.RestAPIAddress,
+		Commands:       cfg.Commands,
 	}
 	data, err := toml.Marshal(file)
 	if err != nil {
