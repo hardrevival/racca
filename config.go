@@ -153,7 +153,7 @@ func writeConfig(path string, cfg Config) error {
 		Port           int      `toml:"port"`
 		Cache          int64    `toml:"cache"`
 		RAPIKey        string   `toml:"r_api_key"`
-		RestAPIAddress string   `toml:"restapi_address" comment:"Address of the REST API server, either ip:port (e.g. \"192.168.1.10:8080\") or a bare domain (e.g. \"myserver.com\"). Leave empty to disable."`
+		RestAPIAddress string   `toml:"restapi_address" comment:"Address of the RestAPI, ip:port or a domain."`
 		Commands       []string `toml:"commands"`
 	}{
 		Port:           cfg.Port,
