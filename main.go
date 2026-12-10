@@ -38,7 +38,7 @@ func (rn *runner) run(command string) string {
 }
 
 func main() {
-	// Load config, creating config.toml with a default port if missing.
+	// Load config, creates config.toml with a default port if missing.
 	cfg, err := LoadConfig(configFileName)
 	if err != nil {
 		log.Fatalf("could not load %s: %v", configFileName, err)
