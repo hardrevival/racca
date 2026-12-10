@@ -5,9 +5,9 @@ package main
 import (
 	"fmt"
 	"os"
-	"strconv"
-	"strings"
 	"time"
+
+	"github.com/pelletier/go-toml/v2"
 )
 
 const (
@@ -20,14 +20,24 @@ const (
 type Config struct {
 	Port     int
 	Cache    time.Duration
+	RAPIKey  string
 	Commands []string
+}
+
+// configFile mirrors the TOML document. Pointer fields distinguish a missing
+// setting from a zero value.
+type configFile struct {
+	Port     *int      `toml:"port"`
+	Cache    *int      `toml:"cache"`
+	RAPIKey  *string   `toml:"r_api_key"`
+	Commands *[]string `toml:"commands"`
 }
 
 // LoadConfig reads the config file, creating it with defaults if missing.
 func LoadConfig(path string) (Config, error) {
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		cfg := Config{Port: defaultPort, Cache: defaultCache, Commands: []string{}}
+		cfg := Config{Port: defaultPort, Cache: defaultCache, RAPIKey: "", Commands: []string{}}
 		if writeErr := writeConfig(path, cfg); writeErr != nil {
 			return cfg, writeErr
 		}
@@ -37,141 +47,58 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, err
 	}
 
-	port, err := parsePort(string(data))
-	if err != nil {
-		return Config{}, err
+	var file configFile
+	if err := toml.Unmarshal(data, &file); err != nil {
+		return Config{}, fmt.Errorf("could not parse %s: %w", configFileName, err)
 	}
-	cache, err := parseCache(string(data))
-	if err != nil {
-		return Config{}, err
+
+	if file.Port == nil {
+		return Config{}, fmt.Errorf("no port setting found in %s", configFileName)
 	}
-	commands, err := parseCommands(string(data))
-	if err != nil {
-		return Config{}, err
+	if *file.Port < 1 || *file.Port > 65535 {
+		return Config{}, fmt.Errorf("port %d out of range (1-65535)", *file.Port)
 	}
-	return Config{Port: port, Cache: cache, Commands: commands}, nil
-}
-
-// parseCache extracts the "cache = <duration>" setting, accepting a bare
-// number (seconds) or a number followed by s, m or h, ignoring comments.
-func parseCache(content string) (time.Duration, error) {
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		key, value, found := strings.Cut(line, "=")
-		if !found || strings.TrimSpace(key) != "cache" {
-			continue
-		}
-
-		value = strings.TrimSpace(value)
-		seconds, err := strconv.Atoi(value)
-		if err == nil {
-			return time.Duration(seconds) * time.Second, nil
-		}
-
-		unit := value[len(value)-1:]
-		number := strings.TrimSpace(value[:len(value)-1])
-		n, numErr := strconv.Atoi(number)
-		if numErr != nil {
-			return 0, fmt.Errorf("invalid cache value %q: expected a number or number with s, m or h suffix", value)
-		}
-		switch unit {
-		case "s":
-			return time.Duration(n) * time.Second, nil
-		case "m":
-			return time.Duration(n) * time.Minute, nil
-		case "h":
-			return time.Duration(n) * time.Hour, nil
-		default:
-			return 0, fmt.Errorf("invalid cache value %q: unknown unit %q, expected s, m or h", value, unit)
-		}
+	if file.Cache == nil {
+		return Config{}, fmt.Errorf("no cache setting found in %s", configFileName)
 	}
-	return 0, fmt.Errorf("no cache setting found in %s", configFileName)
-}
-
-// parsePort extracts the "port = <number>" setting, ignoring comments.
-func parsePort(content string) (int, error) {
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		key, value, found := strings.Cut(line, "=")
-		if !found || strings.TrimSpace(key) != "port" {
-			continue
-		}
-
-		port, err := strconv.Atoi(strings.TrimSpace(value))
-		if err != nil {
-			return 0, fmt.Errorf("invalid port value %q: %w", value, err)
-		}
-		if port < 1 || port > 65535 {
-			return 0, fmt.Errorf("port %d out of range (1-65535)", port)
-		}
-		return port, nil
+	if *file.Cache < 0 {
+		return Config{}, fmt.Errorf("cache %d must not be negative", *file.Cache)
 	}
-	return 0, fmt.Errorf("no port setting found in %s", configFileName)
-}
-
-// parseCommands extracts the "commands = [...]" array setting, ignoring comments.
-func parseCommands(content string) ([]string, error) {
-	for _, line := range strings.Split(content, "\n") {
-		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-
-		key, value, found := strings.Cut(line, "=")
-		if !found || strings.TrimSpace(key) != "commands" {
-			continue
-		}
-
-		value = strings.TrimSpace(value)
-		if !strings.HasPrefix(value, "[") || !strings.HasSuffix(value, "]") {
-			return nil, fmt.Errorf("invalid commands value %q: expected an array like [\"a\", \"b\"]", value)
-		}
-		inner := strings.TrimSpace(value[1 : len(value)-1])
-		if inner == "" {
-			return []string{}, nil
-		}
-
-		var commands []string
-		for _, item := range strings.Split(inner, ",") {
-			item = strings.TrimSpace(item)
-			if len(item) < 2 || !strings.HasPrefix(item, "\"") || !strings.HasSuffix(item, "\"") {
-				return nil, fmt.Errorf("invalid commands item %q: expected a quoted string", item)
-			}
-			commands = append(commands, item[1:len(item)-1])
-		}
-		return commands, nil
+	if file.Commands == nil {
+		return Config{}, fmt.Errorf("no commands setting found in %s", configFileName)
 	}
-	return []string{}, fmt.Errorf("no commands setting found in %s", configFileName)
-}
 
-// formatCache renders a duration as a number with s, m or h suffix.
-func formatCache(d time.Duration) string {
-	if d%time.Hour == 0 {
-		return fmt.Sprintf("%dh", int64(d/time.Hour))
+	rapiKey := ""
+	if file.RAPIKey != nil {
+		rapiKey = *file.RAPIKey
 	}
-	if d%time.Minute == 0 {
-		return fmt.Sprintf("%dm", int64(d/time.Minute))
-	}
-	return fmt.Sprintf("%ds", int64(d/time.Second))
+	return Config{
+		Port:     *file.Port,
+		Cache:    time.Duration(*file.Cache) * time.Second,
+		RAPIKey:  rapiKey,
+		Commands: *file.Commands,
+	}, nil
 }
 
 func writeConfig(path string, cfg Config) error {
-	quoted := make([]string, len(cfg.Commands))
-	for i, c := range cfg.Commands {
-		quoted[i] = fmt.Sprintf("%q", c)
-	}
 	cache := cfg.Cache
 	if cache <= 0 {
 		cache = defaultCache
 	}
-	content := fmt.Sprintf("port = %d\ncache = %s\ncommands = [%s]\n", cfg.Port, formatCache(cache), strings.Join(quoted, ", "))
-	return os.WriteFile(path, []byte(content), 0o644)
+	file := struct {
+		Port     int      `toml:"port"`
+		Cache    int64    `toml:"cache"`
+		RAPIKey  string   `toml:"r_api_key"`
+		Commands []string `toml:"commands"`
+	}{
+		Port:     cfg.Port,
+		Cache:    int64(cache / time.Second),
+		RAPIKey:  cfg.RAPIKey,
+		Commands: cfg.Commands,
+	}
+	data, err := toml.Marshal(file)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, data, 0o644)
 }
