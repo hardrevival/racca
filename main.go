@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -21,13 +22,24 @@ type cacheEntry struct {
 // runner sends every configured command to the REST API and caches
 // each response for the configured cache duration.
 type runner struct {
-	cache   time.Duration
-	apiKey  string
-	address string
-	client  *http.Client
-	mu      sync.Mutex
-	entries map[string]cacheEntry
+	cache      time.Duration
+	apiKey     string
+	host       string
+	forceHTTPS bool
+	client     *http.Client
+	mu         sync.Mutex
+	entries    map[string]cacheEntry
+	resolved   string
 }
+
+// transportError marks a failure to reach the server, as opposed to a
+// response the API returned. Only transport errors trigger the http fallback.
+type transportError struct {
+	err error
+}
+
+func (e *transportError) Error() string { return e.err.Error() }
+func (e *transportError) Unwrap() error { return e.err }
 
 // commandResponse is the JSON body returned by /api/command.
 type commandResponse struct {
@@ -64,7 +76,36 @@ func (rn *runner) send(command string) (string, error) {
 		return "", fmt.Errorf("could not encode command: %w", err)
 	}
 
-	req, err := http.NewRequest(http.MethodPost, rn.address+"/api/command", bytes.NewReader(payload))
+	// An explicit scheme is never configured; reuse the scheme that worked
+	// before, otherwise prefer https and only fall back to http when the
+	// https connection itself fails.
+	if rn.resolved != "" {
+		return rn.post(rn.resolved, payload)
+	}
+
+	output, httpsErr := rn.post("https", payload)
+	if httpsErr == nil {
+		rn.resolved = "https"
+		return output, nil
+	}
+	var transport *transportError
+	if !errors.As(httpsErr, &transport) {
+		return "", httpsErr
+	}
+	if rn.forceHTTPS {
+		return "", fmt.Errorf("https request failed and https is enforced: %w", httpsErr)
+	}
+	output, httpErr := rn.post("http", payload)
+	if httpErr != nil {
+		return "", fmt.Errorf("https request failed (%v) and http request failed: %w", httpsErr, httpErr)
+	}
+	rn.resolved = "http"
+	return output, nil
+}
+
+// post sends payload to /api/command using scheme and decodes the response.
+func (rn *runner) post(scheme string, payload []byte) (string, error) {
+	req, err := http.NewRequest(http.MethodPost, scheme+"://"+rn.host+"/api/command", bytes.NewReader(payload))
 	if err != nil {
 		return "", fmt.Errorf("could not build request: %w", err)
 	}
@@ -74,7 +115,7 @@ func (rn *runner) send(command string) (string, error) {
 
 	res, err := rn.client.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
+		return "", &transportError{err: fmt.Errorf("%s request failed: %w", scheme, err)}
 	}
 	defer res.Body.Close()
 
@@ -93,12 +134,9 @@ func (rn *runner) send(command string) (string, error) {
 	return response.Output, nil
 }
 
-// apiAddress adds the http scheme to a configured host[:port] address.
-func apiAddress(address string) string {
-	if strings.HasPrefix(address, "http://") || strings.HasPrefix(address, "https://") {
-		return strings.TrimRight(address, "/")
-	}
-	return "http://" + strings.TrimRight(address, "/")
+// trimAddress removes a trailing slash from the configured host[:port] address.
+func trimAddress(address string) string {
+	return strings.TrimRight(address, "/")
 }
 
 func main() {
@@ -109,11 +147,12 @@ func main() {
 	}
 
 	rn := &runner{
-		cache:   cfg.Cache,
-		apiKey:  cfg.RAPIKey,
-		address: apiAddress(cfg.RestAPIAddress),
-		client:  &http.Client{Timeout: 30 * time.Second},
-		entries: map[string]cacheEntry{},
+		cache:      cfg.Cache,
+		apiKey:     cfg.RAPIKey,
+		host:       trimAddress(cfg.RestAPIAddress),
+		forceHTTPS: cfg.ForceHTTPS,
+		client:     &http.Client{Timeout: 30 * time.Second},
+		entries:    map[string]cacheEntry{},
 	}
 
 	// Run every command in config.toml before starting the API.

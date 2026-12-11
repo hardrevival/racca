@@ -26,6 +26,7 @@ type Config struct {
 	Cache          time.Duration
 	RAPIKey        string
 	RestAPIAddress string
+	ForceHTTPS     bool
 	Commands       []string
 }
 
@@ -36,6 +37,7 @@ type configFile struct {
 	Cache          *int      `toml:"cache"`
 	RAPIKey        *string   `toml:"restapi_key"`
 	RestAPIAddress *string   `toml:"restapi_address"`
+	ForceHTTPS     *bool     `toml:"restapi_force_https"`
 	Commands       *[]string `toml:"commands"`
 }
 
@@ -95,6 +97,11 @@ func LoadConfig(path string) (Config, error) {
 		errs = append(errs, fmt.Errorf("invalid restapi_address in %s: %w", configFileName, err))
 	}
 
+	forceHTTPS := false
+	if file.ForceHTTPS != nil {
+		forceHTTPS = *file.ForceHTTPS
+	}
+
 	if len(errs) > 0 {
 		return Config{}, errors.Join(errs...)
 	}
@@ -104,21 +111,19 @@ func LoadConfig(path string) (Config, error) {
 		Cache:          time.Duration(*file.Cache) * time.Second,
 		RAPIKey:        rapiKey,
 		RestAPIAddress: restAPIAddress,
+		ForceHTTPS:     forceHTTPS,
 		Commands:       *file.Commands,
 	}, nil
 }
 
 // validateRestAPIAddress checks that addr is either an ip:port or host:port
-// pair, or a bare domain name or IP address with no port. An optional
-// http:// or https:// scheme is allowed.
+// pair, or a bare domain name or IP address with no port. An http:// or
+// https:// prefix is not allowed.
 func validateRestAPIAddress(addr string) error {
-	host := addr
-	if rest, ok := strings.CutPrefix(host, "https://"); ok {
-		host = rest
-	} else if rest, ok := strings.CutPrefix(host, "http://"); ok {
-		host = rest
+	if strings.Contains(addr, "://") {
+		return fmt.Errorf("%q must not include an http:// or https:// prefix", addr)
 	}
-	raw := host
+	raw := addr
 	host, port, err := net.SplitHostPort(raw)
 	if err != nil {
 		// No port given: accept a bare domain name or IP address.
@@ -174,13 +179,15 @@ func writeConfig(path string, cfg Config) error {
 		Port           int      `toml:"port"`
 		Cache          int64    `toml:"cache"`
 		RAPIKey        string   `toml:"restapi_key"`
-		RestAPIAddress string   `toml:"restapi_address" comment:"Address of the RestAPI, ip:port or a domain. Use an https:// prefix for TLS."`
+		RestAPIAddress string   `toml:"restapi_address" comment:"Address of the RestAPI, ip:port or a domain. Do not include http:// or https://. https is tried first, then http unless restapi_force_https is set."`
+		ForceHTTPS     bool     `toml:"restapi_force_https" comment:"Require https and fail instead of falling back to http."`
 		Commands       []string `toml:"commands"`
 	}{
 		Port:           cfg.Port,
 		Cache:          int64(cache / time.Second),
 		RAPIKey:        cfg.RAPIKey,
 		RestAPIAddress: cfg.RestAPIAddress,
+		ForceHTTPS:     cfg.ForceHTTPS,
 		Commands:       cfg.Commands,
 	}
 	data, err := toml.Marshal(file)

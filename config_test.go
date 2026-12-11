@@ -42,6 +42,39 @@ func TestLoadConfigReportsAllErrorsAtOnce(t *testing.T) {
 	}
 }
 
+func TestLoadConfigForceHTTPS(t *testing.T) {
+	path := writeConfigFile(t, "port = 4325\n"+
+		"cache = 60\n"+
+		"restapi_key = 'mcsapi_test'\n"+
+		"restapi_address = 'example.com'\n"+
+		"restapi_force_https = true\n"+
+		"commands = []\n")
+
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatalf("LoadConfig returned error: %v", err)
+	}
+	if !cfg.ForceHTTPS {
+		t.Error("ForceHTTPS = false, want true")
+	}
+}
+
+func TestLoadConfigRejectsSchemePrefix(t *testing.T) {
+	path := writeConfigFile(t, "port = 4325\n"+
+		"cache = 60\n"+
+		"restapi_key = 'mcsapi_test'\n"+
+		"restapi_address = 'http://example.com'\n"+
+		"commands = []\n")
+
+	_, err := LoadConfig(path)
+	if err == nil {
+		t.Fatal("LoadConfig returned nil error, want scheme-prefix rejection")
+	}
+	if !strings.Contains(err.Error(), "must not include an http:// or https:// prefix") {
+		t.Errorf("error = %q, want scheme-prefix rejection", err)
+	}
+}
+
 func TestLoadConfigEmptyFileReportsAllMissingEntries(t *testing.T) {
 	path := writeConfigFile(t, "")
 
