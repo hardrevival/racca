@@ -34,7 +34,7 @@ type Config struct {
 type configFile struct {
 	Port           *int      `toml:"port"`
 	Cache          *int      `toml:"cache"`
-	RAPIKey        *string   `toml:"mcr_api_key"`
+	RAPIKey        *string   `toml:"restapi_key"`
 	RestAPIAddress *string   `toml:"restapi_address"`
 	Commands       *[]string `toml:"commands"`
 }
@@ -80,9 +80,9 @@ func LoadConfig(path string) (Config, error) {
 		rapiKey = *file.RAPIKey
 	}
 	if rapiKey == "" {
-		errs = append(errs, fmt.Errorf("mcr_api_key is not set in %s, set it before starting", configFileName))
+		errs = append(errs, fmt.Errorf("restapi_key is not set in %s, set it before starting", configFileName))
 	} else if !strings.HasPrefix(rapiKey, "mcsapi") {
-		errs = append(errs, fmt.Errorf("mcr_api_key in %s does not start with \"mcsapi\"", configFileName))
+		errs = append(errs, fmt.Errorf("restapi_key in %s does not start with \"mcsapi\"", configFileName))
 	}
 
 	restAPIAddress := ""
@@ -165,7 +165,7 @@ func writeConfig(path string, cfg Config) error {
 	file := struct {
 		Port           int      `toml:"port"`
 		Cache          int64    `toml:"cache"`
-		RAPIKey        string   `toml:"mcr_api_key"`
+		RAPIKey        string   `toml:"restapi_key"`
 		RestAPIAddress string   `toml:"restapi_address" comment:"Address of the RestAPI, ip:port or a domain."`
 		Commands       []string `toml:"commands"`
 	}{
