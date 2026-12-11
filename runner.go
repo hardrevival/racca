@@ -34,6 +34,7 @@ type runner struct {
 	client      *http.Client
 	retryDelays []time.Duration
 	mu          sync.Mutex
+	sendMu      sync.Mutex
 	entries     map[string]cacheEntry
 	resolved    string
 }
@@ -72,11 +73,13 @@ type commandResponse struct {
 // output is returned instead.
 func (rn *runner) run(command string) (string, error) {
 	rn.mu.Lock()
-	defer rn.mu.Unlock()
 	entry, cached := rn.entries[command]
 	if cached && time.Now().Before(entry.expires) {
+		rn.mu.Unlock()
 		return entry.output, nil
 	}
+	rn.mu.Unlock()
+
 	output, err := rn.send(command)
 	if err != nil {
 		if cached {
@@ -90,12 +93,17 @@ func (rn *runner) run(command string) (string, error) {
 	} else {
 		fmt.Printf("%s -> %s\n", command, output)
 	}
+	rn.mu.Lock()
 	rn.entries[command] = cacheEntry{output: output, expires: time.Now().Add(rn.cache)}
+	rn.mu.Unlock()
 	return output, nil
 }
 
 // send posts the command to /api/command and returns response.output.
 func (rn *runner) send(command string) (string, error) {
+	rn.sendMu.Lock()
+	defer rn.sendMu.Unlock()
+
 	payload, err := json.Marshal(map[string]string{"command": command})
 	if err != nil {
 		return "", fmt.Errorf("could not encode command: %w", err)
@@ -200,4 +208,22 @@ func (rn *runner) postOnce(scheme string, payload []byte) (string, error) {
 // trimAddress removes a trailing slash from the configured host[:port] address.
 func trimAddress(address string) string {
 	return strings.TrimRight(address, "/")
+}
+
+// outputs returns the cached output of every configured command. Commands
+// with no cached output map to nil.
+func (rn *runner) outputs(commands []string) map[string]*string {
+	rn.mu.Lock()
+	defer rn.mu.Unlock()
+
+	result := make(map[string]*string, len(commands))
+	for _, command := range commands {
+		if entry, ok := rn.entries[command]; ok {
+			out := entry.output
+			result[command] = &out
+		} else {
+			result[command] = nil
+		}
+	}
+	return result
 }

@@ -47,5 +47,11 @@ func newAPIHandler(rn *runner, commands []string) http.Handler {
 		json.NewEncoder(w).Encode(rn.fresh(commands))
 	})
 
+	// GET /outputs returns the cached output of every configured command.
+	mux.HandleFunc("GET /outputs", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(rn.outputs(commands))
+	})
+
 	return mux
 }
