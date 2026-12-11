@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"os"
@@ -44,9 +45,9 @@ func LoadConfig(path string) (Config, error) {
 	if os.IsNotExist(err) {
 		cfg := Config{Port: defaultPort, Cache: defaultCache, RAPIKey: "", RestAPIAddress: "", Commands: []string{}}
 		if writeErr := writeConfig(path, cfg); writeErr != nil {
-			return cfg, writeErr
+			return Config{}, writeErr
 		}
-		return cfg, nil
+		data, err = os.ReadFile(path)
 	}
 	if err != nil {
 		return Config{}, err
@@ -57,35 +58,47 @@ func LoadConfig(path string) (Config, error) {
 		return Config{}, fmt.Errorf("could not parse %s: %w", configFileName, err)
 	}
 
+	// Collect every invalid entry.
+	var errs []error
+
 	if file.Port == nil {
-		return Config{}, fmt.Errorf("no port setting found in %s", configFileName)
-	}
-	if *file.Port < 1 || *file.Port > 65535 {
-		return Config{}, fmt.Errorf("port %d out of range (1-65535)", *file.Port)
+		errs = append(errs, fmt.Errorf("no port setting found in %s", configFileName))
+	} else if *file.Port < 1 || *file.Port > 65535 {
+		errs = append(errs, fmt.Errorf("port %d out of range (1-65535)", *file.Port))
 	}
 	if file.Cache == nil {
-		return Config{}, fmt.Errorf("no cache setting found in %s", configFileName)
-	}
-	if *file.Cache < 0 {
-		return Config{}, fmt.Errorf("cache %d must not be negative", *file.Cache)
+		errs = append(errs, fmt.Errorf("no cache setting found in %s", configFileName))
+	} else if *file.Cache < 0 {
+		errs = append(errs, fmt.Errorf("cache %d must not be negative", *file.Cache))
 	}
 	if file.Commands == nil {
-		return Config{}, fmt.Errorf("no commands setting found in %s", configFileName)
+		errs = append(errs, fmt.Errorf("no commands setting found in %s", configFileName))
 	}
 
 	rapiKey := ""
 	if file.RAPIKey != nil {
 		rapiKey = *file.RAPIKey
 	}
+	if rapiKey == "" {
+		errs = append(errs, fmt.Errorf("r_api_key is not set in %s, set it before starting", configFileName))
+	} else if !strings.HasPrefix(rapiKey, "mcsapi") {
+		errs = append(errs, fmt.Errorf("r_api_key in %s does not start with \"mcsapi\"", configFileName))
+	}
+
 	restAPIAddress := ""
 	if file.RestAPIAddress != nil {
 		restAPIAddress = *file.RestAPIAddress
 	}
-	if restAPIAddress != "" {
-		if err := validateRestAPIAddress(restAPIAddress); err != nil {
-			return Config{}, fmt.Errorf("invalid restapi_address in %s: %w", configFileName, err)
-		}
+	if restAPIAddress == "" {
+		errs = append(errs, fmt.Errorf("no restapi_address setting found in %s", configFileName))
+	} else if err := validateRestAPIAddress(restAPIAddress); err != nil {
+		errs = append(errs, fmt.Errorf("invalid restapi_address in %s: %w", configFileName, err))
 	}
+
+	if len(errs) > 0 {
+		return Config{}, errors.Join(errs...)
+	}
+
 	return Config{
 		Port:           *file.Port,
 		Cache:          time.Duration(*file.Cache) * time.Second,

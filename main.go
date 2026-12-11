@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 )
@@ -41,14 +40,7 @@ func main() {
 	// Load config, creates config.toml with a default port if missing.
 	cfg, err := LoadConfig(configFileName)
 	if err != nil {
-		log.Fatalf("could not load %s: %v", configFileName, err)
-	}
-
-	if cfg.RAPIKey == "" {
-		log.Fatalf("r_api_key is not set in %s, set it before starting", configFileName)
-	}
-	if !strings.HasPrefix(cfg.RAPIKey, "mcsapi") {
-		log.Fatalf("r_api_key in %s does not start with \"mcsapi\"", configFileName)
+		log.Fatalf("could not load %s:\n%v", configFileName, err)
 	}
 
 	rn := &runner{cache: cfg.Cache, entries: map[string]cacheEntry{}}
