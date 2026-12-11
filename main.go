@@ -19,18 +19,20 @@ type cacheEntry struct {
 // each output for the configured cache duration.
 type runner struct {
 	cache   time.Duration
+	apiKey  string
 	mu      sync.Mutex
 	entries map[string]cacheEntry
 }
 
-// run prints the command and caches its output for the cache duration.
+// run prints the command and the API key on one line and caches that
+// line for the cache duration.
 func (rn *runner) run(command string) string {
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
 	if e, ok := rn.entries[command]; ok && time.Now().Before(e.expires) {
 		return e.output
 	}
-	output := command
+	output := fmt.Sprintf("%s %s", command, rn.apiKey)
 	fmt.Println(output)
 	rn.entries[command] = cacheEntry{output: output, expires: time.Now().Add(rn.cache)}
 	return output
@@ -43,7 +45,7 @@ func main() {
 		log.Fatalf("could not load %s:\n%v", configFileName, err)
 	}
 
-	rn := &runner{cache: cfg.Cache, entries: map[string]cacheEntry{}}
+	rn := &runner{cache: cfg.Cache, apiKey: cfg.RAPIKey, entries: map[string]cacheEntry{}}
 
 	// Run every command in config.toml before starting the API.
 	for _, command := range cfg.Commands {
