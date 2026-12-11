@@ -44,7 +44,7 @@ func main() {
 
 	addr := fmt.Sprintf(":%d", cfg.Port)
 	log.Println("listening on", addr)
-	if err := http.ListenAndServe(addr, newAPIHandler()); err != nil {
+	if err := http.ListenAndServe(addr, newAPIHandler(rn, cfg.Commands)); err != nil {
 		log.Fatal(err)
 	}
 }
