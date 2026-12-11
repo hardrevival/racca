@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -52,18 +53,19 @@ func TestRunnerFallsBackToHTTPAndRemembersScheme(t *testing.T) {
 
 	rt := &recordingTransport{base: http.DefaultTransport, failHTTPS: true}
 	rn := newTestRunner(strings.TrimPrefix(srv.URL, "http://"), &http.Client{Transport: rt}, time.Minute)
+	rn.retryDelays = []time.Duration{0, 0, 0}
 
 	if out, err := rn.send("ls"); err != nil || out != "ok" {
 		t.Fatalf("first send = %q, %v; want ok, nil", out, err)
 	}
-	if got, want := rt.seen(), []string{"https", "http"}; !equalStrings(got, want) {
+	if got, want := rt.seen(), []string{"https", "https", "https", "https", "http"}; !equalStrings(got, want) {
 		t.Fatalf("schemes = %v, want %v", got, want)
 	}
 
 	if out, err := rn.send("pwd"); err != nil || out != "ok" {
 		t.Fatalf("second send = %q, %v; want ok, nil", out, err)
 	}
-	if got, want := rt.seen(), []string{"https", "http", "http"}; !equalStrings(got, want) {
+	if got, want := rt.seen(), []string{"https", "https", "https", "https", "http", "http"}; !equalStrings(got, want) {
 		t.Fatalf("schemes = %v, want %v (scheme should be remembered)", got, want)
 	}
 	if rn.resolved != "http" {
@@ -75,12 +77,13 @@ func TestRunnerForceHTTPSPreventsFallback(t *testing.T) {
 	rt := &recordingTransport{base: http.DefaultTransport, failHTTPS: true}
 	rn := newTestRunner("example.invalid", &http.Client{Transport: rt}, time.Minute)
 	rn.forceHTTPS = true
+	rn.retryDelays = []time.Duration{0, 0, 0}
 
 	_, err := rn.send("ls")
 	if err == nil || !strings.Contains(err.Error(), "https is enforced") {
 		t.Fatalf("send error = %v, want enforced https failure", err)
 	}
-	if got, want := rt.seen(), []string{"https"}; !equalStrings(got, want) {
+	if got, want := rt.seen(), []string{"https", "https", "https", "https"}; !equalStrings(got, want) {
 		t.Fatalf("schemes = %v, want %v (must not fall back to http)", got, want)
 	}
 }
@@ -193,6 +196,57 @@ func TestRunnerRejectsMalformedResponse(t *testing.T) {
 
 	if _, err := rn.run("ls"); err == nil || !strings.Contains(err.Error(), "could not decode response") {
 		t.Fatalf("run error = %v, want decode failure", err)
+	}
+}
+
+func TestRunnerRetriesFailedRequests(t *testing.T) {
+	rt := &recordingTransport{base: http.DefaultTransport, failHTTPS: true}
+	rn := newTestRunner("example.invalid", &http.Client{Transport: rt}, time.Minute)
+	rn.resolved = "https"
+	rn.retryDelays = []time.Duration{0, 0, 0}
+
+	if _, err := rn.send("ls"); err == nil {
+		t.Fatal("send error = nil, want connection failure")
+	}
+	if got, want := rt.seen(), []string{"https", "https", "https", "https"}; !equalStrings(got, want) {
+		t.Fatalf("attempts = %v, want %v (initial request plus 3 retries)", got, want)
+	}
+}
+
+func TestRunnerRetriesServerErrors(t *testing.T) {
+	var mu sync.Mutex
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		n := requests
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if n < 3 {
+			w.WriteHeader(http.StatusBadGateway)
+			fmt.Fprint(w, "bad gateway")
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"output":"ok"}`)
+	}))
+	defer srv.Close()
+
+	rn := newTestRunner(strings.TrimPrefix(srv.URL, "http://"), srv.Client(), time.Minute)
+	rn.resolved = "http"
+	rn.retryDelays = []time.Duration{0, 0, 0}
+
+	if out, err := rn.send("ls"); err != nil || out != "ok" {
+		t.Fatalf("send = %q, %v; want ok, nil", out, err)
+	}
+	if requests != 3 {
+		t.Fatalf("requests = %d, want 3", requests)
+	}
+}
+
+func TestRetryDelays(t *testing.T) {
+	want := []time.Duration{time.Second, 3 * time.Second, 5 * time.Second}
+	if !slices.Equal(retryDelays, want) {
+		t.Fatalf("retryDelays = %v, want %v", retryDelays, want)
 	}
 }
 

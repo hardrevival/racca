@@ -19,17 +19,23 @@ type cacheEntry struct {
 	expires time.Time
 }
 
+// retryDelays are the waits before each retry of a failed request, measured
+// from when the previous attempt finished. A request is retried once per
+// delay, so it is attempted four times in total.
+var retryDelays = []time.Duration{1 * time.Second, 3 * time.Second, 5 * time.Second}
+
 // runner sends every configured command to the REST API and caches
 // each response for the configured cache duration.
 type runner struct {
-	cache      time.Duration
-	apiKey     string
-	host       string
-	forceHTTPS bool
-	client     *http.Client
-	mu         sync.Mutex
-	entries    map[string]cacheEntry
-	resolved   string
+	cache       time.Duration
+	apiKey      string
+	host        string
+	forceHTTPS  bool
+	client      *http.Client
+	retryDelays []time.Duration
+	mu          sync.Mutex
+	entries     map[string]cacheEntry
+	resolved    string
 }
 
 // transportError marks a failure to reach the server, as opposed to a
@@ -40,6 +46,19 @@ type transportError struct {
 
 func (e *transportError) Error() string { return e.err.Error() }
 func (e *transportError) Unwrap() error { return e.err }
+
+// serverError marks a 5xx response, which is retried like a transport error.
+type serverError struct {
+	status int
+	body   string
+}
+
+func (e *serverError) Error() string {
+	if e.body == "" {
+		return fmt.Sprintf("server returned HTTP %d", e.status)
+	}
+	return fmt.Sprintf("server returned HTTP %d: %s", e.status, e.body)
+}
 
 // commandResponse is the JSON body returned by /api/command.
 type commandResponse struct {
@@ -109,8 +128,43 @@ func (rn *runner) send(command string) (string, error) {
 	return output, nil
 }
 
-// post sends payload to /api/command using scheme and decodes the response.
+// post sends payload to /api/command using scheme, retrying failed requests.
+// Transport errors and 5xx responses are retried after each retry delay;
+// anything else is returned immediately.
 func (rn *runner) post(scheme string, payload []byte) (string, error) {
+	delays := rn.retryDelays
+	if delays == nil {
+		delays = retryDelays
+	}
+	var err error
+	for attempt := 0; attempt <= len(delays); attempt++ {
+		if attempt > 0 {
+			time.Sleep(delays[attempt-1])
+		}
+		var output string
+		output, err = rn.postOnce(scheme, payload)
+		if err == nil {
+			return output, nil
+		}
+		if !retryable(err) {
+			return "", err
+		}
+	}
+	return "", err
+}
+
+// retryable reports whether err represents a failed request worth retrying.
+func retryable(err error) bool {
+	var transport *transportError
+	if errors.As(err, &transport) {
+		return true
+	}
+	var server *serverError
+	return errors.As(err, &server)
+}
+
+// postOnce sends payload to /api/command using scheme and decodes the response.
+func (rn *runner) postOnce(scheme string, payload []byte) (string, error) {
 	req, err := http.NewRequest(http.MethodPost, scheme+"://"+rn.host+"/api/command", bytes.NewReader(payload))
 	if err != nil {
 		return "", fmt.Errorf("could not build request: %w", err)
@@ -128,6 +182,9 @@ func (rn *runner) post(scheme string, payload []byte) (string, error) {
 	body, err := io.ReadAll(res.Body)
 	if err != nil {
 		return "", fmt.Errorf("could not read response: %w", err)
+	}
+	if res.StatusCode >= http.StatusInternalServerError {
+		return "", &serverError{status: res.StatusCode, body: strings.TrimSpace(string(body))}
 	}
 
 	var response commandResponse
