@@ -109,12 +109,20 @@ func LoadConfig(path string) (Config, error) {
 }
 
 // validateRestAPIAddress checks that addr is either an ip:port or host:port
-// pair, or a bare domain name or IP address with no port.
+// pair, or a bare domain name or IP address with no port. An optional
+// http:// or https:// scheme is allowed.
 func validateRestAPIAddress(addr string) error {
-	host, port, err := net.SplitHostPort(addr)
+	host := addr
+	if rest, ok := strings.CutPrefix(host, "https://"); ok {
+		host = rest
+	} else if rest, ok := strings.CutPrefix(host, "http://"); ok {
+		host = rest
+	}
+	raw := host
+	host, port, err := net.SplitHostPort(raw)
 	if err != nil {
 		// No port given: accept a bare domain name or IP address.
-		host = addr
+		host = strings.TrimSuffix(raw, "/")
 		port = ""
 	}
 	if host == "" {
@@ -166,7 +174,7 @@ func writeConfig(path string, cfg Config) error {
 		Port           int      `toml:"port"`
 		Cache          int64    `toml:"cache"`
 		RAPIKey        string   `toml:"restapi_key"`
-		RestAPIAddress string   `toml:"restapi_address" comment:"Address of the RestAPI, ip:port or a domain."`
+		RestAPIAddress string   `toml:"restapi_address" comment:"Address of the RestAPI, ip:port or a domain. Use an https:// prefix for TLS."`
 		Commands       []string `toml:"commands"`
 	}{
 		Port:           cfg.Port,
