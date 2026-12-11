@@ -22,7 +22,7 @@ func writeConfigFile(t *testing.T, content string) string {
 func TestLoadConfigReportsAllErrorsAtOnce(t *testing.T) {
 	path := writeConfigFile(t, "port = 70000\n"+
 		"cache = -5\n"+
-		"r_api_key = 'badkey'\n"+
+		"mcr_api_key = 'badkey'\n"+
 		"restapi_address = 'a b c'\n")
 
 	_, err := LoadConfig(path)
@@ -34,7 +34,7 @@ func TestLoadConfigReportsAllErrorsAtOnce(t *testing.T) {
 		"port 70000 out of range (1-65535)",
 		"cache -5 must not be negative",
 		"no commands setting found in config.toml",
-		`r_api_key in config.toml does not start with "mcsapi"`,
+		`mcr_api_key in config.toml does not start with "mcsapi"`,
 		`invalid restapi_address in config.toml: "a b c" has an invalid host`,
 	}, "\n")
 	if got := err.Error(); got != want {
@@ -54,7 +54,7 @@ func TestLoadConfigEmptyFileReportsAllMissingEntries(t *testing.T) {
 		"no port setting found in config.toml",
 		"no cache setting found in config.toml",
 		"no commands setting found in config.toml",
-		"r_api_key is not set in config.toml, set it before starting",
+		"mcr_api_key is not set in config.toml, set it before starting",
 		"no restapi_address setting found in config.toml",
 	}, "\n")
 	if got := err.Error(); got != want {
@@ -74,7 +74,7 @@ func TestMainPrintsAllErrorsAndExits(t *testing.T) {
 	dir := t.TempDir()
 	content := "port = 70000\n" +
 		"cache = -5\n" +
-		"r_api_key = 'badkey'\n" +
+		"mcr_api_key = 'badkey'\n" +
 		"restapi_address = 'a b c'\n"
 	if err := os.WriteFile(filepath.Join(dir, configFileName), []byte(content), 0o644); err != nil {
 		t.Fatalf("write config: %v", err)
@@ -100,7 +100,7 @@ func TestMainPrintsAllErrorsAndExits(t *testing.T) {
 		"port 70000 out of range (1-65535)",
 		"cache -5 must not be negative",
 		"no commands setting found in config.toml",
-		`r_api_key in config.toml does not start with "mcsapi"`,
+		`mcr_api_key in config.toml does not start with "mcsapi"`,
 		`invalid restapi_address in config.toml: "a b c" has an invalid host`,
 	} {
 		if !strings.Contains(got, want) {
