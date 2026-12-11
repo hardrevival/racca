@@ -48,7 +48,11 @@ func (rn *runner) run(command string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("command %q: %w", command, err)
 	}
-	fmt.Printf("%s -> %s\n", command, output)
+	if output == "" {
+		fmt.Println(command)
+	} else {
+		fmt.Printf("%s -> %s\n", command, output)
+	}
 	rn.entries[command] = cacheEntry{output: output, expires: time.Now().Add(rn.cache)}
 	return output, nil
 }
