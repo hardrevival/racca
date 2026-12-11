@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -43,15 +42,9 @@ func main() {
 		}
 	}()
 
-	// GET /echo/{value} echoes the path value back as JSON.
-	http.HandleFunc("GET /echo/{value}", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]string{"value": r.PathValue("value")})
-	})
-
 	addr := fmt.Sprintf(":%d", cfg.Port)
 	log.Println("listening on", addr)
-	if err := http.ListenAndServe(addr, nil); err != nil {
+	if err := http.ListenAndServe(addr, newAPIHandler()); err != nil {
 		log.Fatal(err)
 	}
 }
