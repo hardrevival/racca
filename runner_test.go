@@ -144,6 +144,44 @@ func TestRunnerCachesUntilExpiry(t *testing.T) {
 	}
 }
 
+func TestRunnerKeepsCachedOutputWhenRequestFails(t *testing.T) {
+	var mu sync.Mutex
+	requests := 0
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		f := fail
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		if f {
+			fmt.Fprint(w, `{"success":false,"output":"boom"}`)
+			return
+		}
+		fmt.Fprint(w, `{"success":true,"output":"out1"}`)
+	}))
+	defer srv.Close()
+
+	rn := newTestRunner(strings.TrimPrefix(srv.URL, "http://"), srv.Client(), 50*time.Millisecond)
+	rn.resolved = "http"
+
+	if out, err := rn.run("ls"); err != nil || out != "out1" {
+		t.Fatalf("first run = %q, %v; want out1, nil", out, err)
+	}
+
+	mu.Lock()
+	fail = true
+	mu.Unlock()
+	time.Sleep(120 * time.Millisecond)
+
+	if out, err := rn.run("ls"); err != nil || out != "out1" {
+		t.Fatalf("failed run = %q, %v; want cached out1, nil", out, err)
+	}
+	if requests != 2 {
+		t.Fatalf("requests = %d, want 2 (expired entry must still be retried)", requests)
+	}
+}
+
 func TestRunnerRejectsMalformedResponse(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, "not json")

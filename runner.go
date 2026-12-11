@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -47,16 +48,22 @@ type commandResponse struct {
 }
 
 // run sends the command to the REST API, prints "command -> output" and
-// caches the output for the cache duration. It returns an error when the
-// request fails or the API reports success as false.
+// caches the output for the cache duration. When the request fails but the
+// command already has cached output, the failure is logged and the cached
+// output is returned instead.
 func (rn *runner) run(command string) (string, error) {
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
-	if e, ok := rn.entries[command]; ok && time.Now().Before(e.expires) {
-		return e.output, nil
+	entry, cached := rn.entries[command]
+	if cached && time.Now().Before(entry.expires) {
+		return entry.output, nil
 	}
 	output, err := rn.send(command)
 	if err != nil {
+		if cached {
+			log.Printf("command %q: %v; keeping cached output", command, err)
+			return entry.output, nil
+		}
 		return "", fmt.Errorf("command %q: %w", command, err)
 	}
 	if output == "" {
