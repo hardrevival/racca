@@ -29,30 +29,40 @@ type runner struct {
 	entries map[string]cacheEntry
 }
 
-// run sends the command to the REST API, prints the response and caches
-// it for the cache duration.
-func (rn *runner) run(command string) string {
+// commandResponse is the JSON body returned by /api/command.
+type commandResponse struct {
+	Success bool   `json:"success"`
+	Output  string `json:"output"`
+}
+
+// run sends the command to the REST API, prints "command -> output" and
+// caches the output for the cache duration. It returns an error when the
+// request fails or the API reports success as false.
+func (rn *runner) run(command string) (string, error) {
 	rn.mu.Lock()
 	defer rn.mu.Unlock()
 	if e, ok := rn.entries[command]; ok && time.Now().Before(e.expires) {
-		return e.output
+		return e.output, nil
 	}
-	output := rn.send(command)
+	output, err := rn.send(command)
+	if err != nil {
+		return "", fmt.Errorf("command %q: %w", command, err)
+	}
 	fmt.Printf("%s -> %s\n", command, output)
 	rn.entries[command] = cacheEntry{output: output, expires: time.Now().Add(rn.cache)}
-	return output
+	return output, nil
 }
 
-// send posts the command to /api/command and returns the response body.
-func (rn *runner) send(command string) string {
+// send posts the command to /api/command and returns response.output.
+func (rn *runner) send(command string) (string, error) {
 	payload, err := json.Marshal(map[string]string{"command": command})
 	if err != nil {
-		return fmt.Sprintf("could not encode command: %v", err)
+		return "", fmt.Errorf("could not encode command: %w", err)
 	}
 
 	req, err := http.NewRequest(http.MethodPost, rn.address+"/api/command", bytes.NewReader(payload))
 	if err != nil {
-		return fmt.Sprintf("could not build request: %v", err)
+		return "", fmt.Errorf("could not build request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -60,18 +70,23 @@ func (rn *runner) send(command string) string {
 
 	res, err := rn.client.Do(req)
 	if err != nil {
-		return fmt.Sprintf("request failed: %v", err)
+		return "", fmt.Errorf("request failed: %w", err)
 	}
 	defer res.Body.Close()
 
 	body, err := io.ReadAll(res.Body)
 	if err != nil {
-		return fmt.Sprintf("could not read response: %v", err)
+		return "", fmt.Errorf("could not read response: %w", err)
 	}
-	if res.StatusCode < 200 || res.StatusCode > 299 {
-		return fmt.Sprintf("HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(body)))
+
+	var response commandResponse
+	if err := json.Unmarshal(body, &response); err != nil {
+		return "", fmt.Errorf("could not decode response (HTTP %d): %w", res.StatusCode, err)
 	}
-	return strings.TrimSpace(string(body))
+	if !response.Success {
+		return "", fmt.Errorf("API reported failure: %s", response.Output)
+	}
+	return response.Output, nil
 }
 
 // apiAddress adds the http scheme to a configured host[:port] address.
@@ -99,7 +114,9 @@ func main() {
 
 	// Run every command in config.toml before starting the API.
 	for _, command := range cfg.Commands {
-		rn.run(command)
+		if _, err := rn.run(command); err != nil {
+			log.Println(err)
+		}
 	}
 
 	// Re-run every command each time the cache duration expires.
@@ -107,7 +124,9 @@ func main() {
 		for {
 			time.Sleep(rn.cache)
 			for _, command := range cfg.Commands {
-				rn.run(command)
+				if _, err := rn.run(command); err != nil {
+					log.Println(err)
+				}
 			}
 		}
 	}()
